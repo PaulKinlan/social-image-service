@@ -5,6 +5,7 @@ import { OUTPUT_SPECS, getGenerationRatio, validateArtifact } from './output-pip
 import { generateCandidates, estimateBatchCost, DEFAULT_BUDGET, MODEL_PRICING } from './candidates.ts';
 import { createArtifact } from './manifest.ts';
 import { calculateCropRegion, decodePngDimensions } from './post-process.ts';
+import { checkPublishable } from './publish-gate.ts';
 
 // 1×1 valid PNG (base64)
 const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
@@ -166,6 +167,75 @@ Deno.test('decodePngDimensions rejects non-PNG', () => {
 // ─── Model pricing ───
 Deno.test('MODEL_PRICING has NB2 at 0.067', () => {
   assertEquals(MODEL_PRICING['gemini-3.1-flash-image'], 0.067);
+});
+
+// ─── Publication gate tests ───
+const OG_SPEC = OUTPUT_SPECS['og-default'];
+
+Deno.test('publish gate rejects mock artifact', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'mock', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, true, 0);
+  a.isDefault = true;
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('mock')));
+});
+
+Deno.test('publish gate rejects unselected artifact', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 50000);
+  // isDefault stays false
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('not marked as default')));
+});
+
+Deno.test('publish gate rejects unvalidated artifact', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 50000);
+  a.isDefault = true;
+  const check = checkPublishable(a, null, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('No validation')));
+});
+
+Deno.test('publish gate rejects wrong dimensions', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1024, height: 576 }, 50000);
+  a.isDefault = true;
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1024, height: 576 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('1024x576') && r.includes('1200x630')));
+});
+
+Deno.test('publish gate rejects zero file size', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 0);
+  a.isDefault = true;
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('size is 0')));
+});
+
+Deno.test('publish gate rejects provenance-incomplete artifact', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', '', '', '', '', { title: 't', description: 'd', publishedDate: null, author: '' }, 0, false, 0, { width: 1200, height: 630 }, 50000);
+  a.isDefault = true;
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('Provenance')));
+});
+
+Deno.test('publish gate accepts fully valid artifact', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 50000);
+  a.isDefault = true;
+  a.validation = { valid: true, issues: [], validatedAt: new Date().toISOString() };
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, true);
+  assertEquals(check.rejections.length, 0);
+});
+
+// ─── Publication gate: oversized ───
+Deno.test('publish gate rejects oversized artifact', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 500000);
+  a.isDefault = true;
+  const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 500000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
+  assertEquals(check.publishable, false);
+  assert(check.rejections.some(r => r.includes('exceeds')));
 });
 
 // ─── Gemini REST fixture test (item 5) ───
