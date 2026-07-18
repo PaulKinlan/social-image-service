@@ -169,6 +169,64 @@ Deno.test('MODEL_PRICING has NB2 at 0.067', () => {
   assertEquals(MODEL_PRICING['gemini-3.1-flash-image'], 0.067);
 });
 
+// ─── Contract fixture: no key in URL, body, or logs ───
+Deno.test('GeminiGenerateContentTransport: no key in URL', async () => {
+  const realFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedBody = '';
+
+  globalThis.fetch = ((input: URL | RequestInfo, init?: RequestInit) => {
+    capturedUrl = typeof input === 'string' ? input : input.toString();
+    capturedBody = (init?.body as string) || '';
+    return Promise.resolve(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG_1x1 } }] } }],
+      id: 'x',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  }) as typeof fetch;
+
+  try {
+    Deno.env.set('GEMINI_API_KEY', 'sk-secret-key-12345');
+    const transport = new GeminiGenerateContentTransport();
+    await transport.generate({ model: 'gemini-3.1-flash-image', prompt: 'test' });
+
+    // URL must not contain the key
+    assert(!capturedUrl.includes('sk-secret-key-12345'), 'URL must not contain API key');
+    assert(!capturedUrl.includes('key='), 'URL must not contain key= parameter');
+    // Body must not contain the key
+    assert(!capturedBody.includes('sk-secret-key-12345'), 'Request body must not contain API key');
+  } finally {
+    globalThis.fetch = realFetch;
+    Deno.env.delete('GEMINI_API_KEY');
+  }
+});
+
+// ─── Budget guard ───
+import { CallBudgetGuard } from './budget-guard.ts';
+
+Deno.test('budget guard allows first call under limit', () => {
+  const guard = new CallBudgetGuard({ maxCalls: 1, maxCostUsd: 0.10 });
+  assert(guard.tryConsume(0.067) === true, 'first call within budget should succeed');
+});
+
+Deno.test('budget guard rejects second call', () => {
+  const guard = new CallBudgetGuard({ maxCalls: 1, maxCostUsd: 0.10 });
+  assertEquals(guard.tryConsume(0.067), true);
+  assertEquals(guard.tryConsume(0.067), false, 'second call exceeds call limit');
+});
+
+Deno.test('budget guard rejects over-cost call', () => {
+  const guard = new CallBudgetGuard({ maxCalls: 5, maxCostUsd: 0.05 });
+  assertEquals(guard.tryConsume(0.067), false, 'single call exceeds cost limit');
+});
+
+Deno.test('budget guard tracks spent', () => {
+  const guard = new CallBudgetGuard({ maxCalls: 3, maxCostUsd: 0.20 });
+  guard.tryConsume(0.067);
+  guard.tryConsume(0.034);
+  assertEquals(guard.callsMade, 2);
+  assertEquals(Math.round(guard.spentUsd * 1000), 101, '~0.101 spent');
+});
+
 // ─── Publication gate tests ───
 const OG_SPEC = OUTPUT_SPECS['og-default'];
 
