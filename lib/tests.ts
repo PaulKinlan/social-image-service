@@ -167,3 +167,109 @@ Deno.test('decodePngDimensions rejects non-PNG', () => {
 Deno.test('MODEL_PRICING has NB2 at 0.067', () => {
   assertEquals(MODEL_PRICING['gemini-3.1-flash-image'], 0.067);
 });
+
+// ─── Gemini REST fixture test (item 5) ───
+// Mocks fetch with an official-shaped response and verifies parsing of inlineData/mimeType.
+Deno.test('GeminiGenerateContentTransport parses official inlineData/mimeType response', async () => {
+  const realFetch = globalThis.fetch;
+  const mockImageBase64 = PNG_1x1;
+  const officialResponse = {
+    candidates: [{
+      content: {
+        parts: [
+          { text: 'Generated image' },
+          { inlineData: { mimeType: 'image/png', data: mockImageBase64 } },
+        ],
+      },
+      finishReason: 'STOP',
+    }],
+    id: 'test-interaction-123',
+  };
+
+  globalThis.fetch = ((input: URL | RequestInfo, init?: RequestInit) => {
+    return Promise.resolve(new Response(JSON.stringify(officialResponse), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+  }) as typeof fetch;
+
+  try {
+    // Force the transport to think it's configured
+    Deno.env.set('GEMINI_API_KEY', 'fake-key-for-test');
+    const transport = new GeminiGenerateContentTransport();
+    const result = await transport.generate({
+      model: 'gemini-3.1-flash-image',
+      prompt: 'test prompt',
+    });
+    assertEquals(result.imageData, mockImageBase64, 'should extract image data from inlineData.data');
+    assertEquals(result.mimeType, 'image/png', 'should extract MIME from inlineData.mimeType');
+    assertEquals(result.interactionId, 'test-interaction-123', 'should extract interaction ID');
+    assertEquals(result.isMock, false, 'should not be mock');
+    assertEquals(result.provider, 'gemini-generateContent');
+  } finally {
+    globalThis.fetch = realFetch;
+    Deno.env.delete('GEMINI_API_KEY');
+  }
+});
+
+Deno.test('GeminiGenerateContentTransport sends inlineData (camelCase) in request', async () => {
+  const realFetch = globalThis.fetch;
+  let capturedBody: string | null = null;
+
+  globalThis.fetch = ((input: URL | RequestInfo, init?: RequestInit) => {
+    capturedBody = init?.body as string;
+    return Promise.resolve(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG_1x1 } }] } }],
+      id: 'x',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  }) as typeof fetch;
+
+  try {
+    Deno.env.set('GEMINI_API_KEY', 'fake-key');
+    const transport = new GeminiGenerateContentTransport();
+    await transport.generate({
+      model: 'gemini-3.1-flash-image',
+      prompt: 'test',
+      referenceImages: [{ data: 'refbase64', mimeType: 'image/png', role: 'style' }],
+    });
+
+    assert(capturedBody !== null, 'should have captured request body');
+    const parsed = JSON.parse(capturedBody!);
+    const parts = parsed.contents[0].parts;
+    assert(parts[1].inlineData !== undefined, 'request should use inlineData (camelCase)');
+    assert(parts[1].inline_data === undefined, 'request should NOT use inline_data (snake_case)');
+    assertEquals(parts[1].inlineData.mimeType, 'image/png', 'should use mimeType (camelCase)');
+    assert(parts[1].inlineData.mime_type === undefined, 'should NOT use mime_type (snake_case)');
+  } finally {
+    globalThis.fetch = realFetch;
+    Deno.env.delete('GEMINI_API_KEY');
+  }
+});
+
+Deno.test('GeminiGenerateContentTransport uses x-goog-api-key header not URL param', async () => {
+  const realFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedHeaders: Record<string, string> = {};
+
+  globalThis.fetch = ((input: URL | RequestInfo, init?: RequestInit) => {
+    capturedUrl = typeof input === 'string' ? input : input.toString();
+    capturedHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+    return Promise.resolve(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG_1x1 } }] } }],
+      id: 'x',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  }) as typeof fetch;
+
+  try {
+    Deno.env.set('GEMINI_API_KEY', 'secret-test-key');
+    const transport = new GeminiGenerateContentTransport();
+    await transport.generate({ model: 'gemini-3.1-flash-image', prompt: 'test' });
+
+    assert(!capturedUrl.includes('key='), 'URL should NOT contain key parameter');
+    assert(!capturedUrl.includes('secret-test-key'), 'URL should NOT contain the API key');
+    assertEquals(capturedHeaders['x-goog-api-key'], 'secret-test-key', 'should use x-goog-api-key header');
+  } finally {
+    globalThis.fetch = realFetch;
+    Deno.env.delete('GEMINI_API_KEY');
+  }
+});
