@@ -66,6 +66,8 @@ export function createArtifact(
   brandVersion: number,
   isMock: boolean = false,
   estimatedCost: number | null = null,
+  measuredDimensions: { width: number; height: number } = { width: 0, height: 0 },
+  measuredFileSize: number = 0,
 ): ImageArtifact {
   return {
     id: crypto.randomUUID(),
@@ -92,8 +94,8 @@ export function createArtifact(
       masterPromptHash: '',
     },
     post,
-    dimensions: { width: 1200, height: 630 },
-    fileSize: 0,
+    dimensions: measuredDimensions.width > 0 ? measuredDimensions : { width: 0, height: 0 },
+    fileSize: measuredFileSize,
     textPolicy: {
       embeddedText: false,
       overlayText: false,
