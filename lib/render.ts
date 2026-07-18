@@ -1,6 +1,9 @@
-// Image renderer — direct SVG generation + resvg (SVG→PNG)
-// Generates branded social preview images (1200×630 by default).
-// Simpler than Satori: we write SVG directly, no JSX/layout engine needed.
+// FALLBACK IMAGE RENDERER — deterministic SVG generation + resvg (SVG→PNG)
+// This is NOT the primary image generation system. It is a fallback for when
+// Gemini/Nano Banana image generation fails, and for status/error cards.
+// The primary system uses Gemini image generation (lib/gemini.ts).
+//
+// Generates branded social preview images (1200×630) as a safe fallback.
 
 // @ts-nocheck
 import { Resvg, initWasm } from 'npm:@resvg/resvg-wasm@2.6.2';
