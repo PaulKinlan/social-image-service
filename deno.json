@@ -2,7 +2,8 @@
   "tasks": {
     "dev": "deno run --allow-net --allow-read --allow-env --allow-write --unstable-kv server.ts",
     "start": "deno run --allow-net --allow-read --allow-env --allow-write --unstable-kv server.ts",
-    "check": "deno check server.ts test-pipeline.ts lib/*.ts && deno test --allow-read --allow-env lib/tests.ts"
+    "check": "deno check server.ts test-pipeline.ts lib/*.ts",
+    "test": "deno test --allow-read --allow-env lib/tests.ts"
   },
   "deploy": {
     "org": "paulkinlan-ea",

@@ -67,30 +67,19 @@ export function getGenerationRatio(outputSpec: SocialOutputSpec): {
   const targetRatio = outputSpec.width / outputSpec.height;
   const genRatio = 16 / 9; // 1.7778
 
-  // If target is wider than 16:9, crop sides (rare)
   if (targetRatio > genRatio) {
-    const cropFraction = (targetRatio - genRatio) / targetRatio;
-    return { generationRatio: '16:9', cropPolicy: 'crop-sides', cropAmount: cropFraction };
-  }
-
-  // If target is narrower than 16:9 (our case: 1200/630 = 1.9048 > 1.7778)
-  // Wait: 1.9048 > 1.7778 means target is WIDER, so crop sides
-  // Let me recalculate:
-  // 16:9 = 1.7778. Target 1200:630 = 1.9048.
-  // 1.9048 > 1.7778 → target is wider → need to crop top/bottom of a 16:9 image
-  // to make it wider, OR crop sides... no.
-  // A wider target from a narrower source means we need to CROP the source's
-  // height (top/bottom) to match. The formula for vertical crop is:
-  // cropAmount = 1 - (genRatio / targetRatio)
-  // = 1 - (1.7778 / 1.9048) = 1 - 0.9333 = 0.0667 = 6.7%
-  // This means crop 6.7% of the height (3.35% top + 3.35% bottom)
-  if (targetRatio > genRatio) {
+    // Target is WIDER than 16:9. We need to remove height from the source
+    // to make it proportionally wider. Crop top and bottom.
+    // Example: 1200x630 = 1.9048 > 1.7778
+    // cropAmount = 1 - (genRatio / targetRatio)
     const cropFraction = 1 - (genRatio / targetRatio);
     return { generationRatio: '16:9', cropPolicy: 'crop-top-bottom', cropAmount: cropFraction };
   }
 
-  // If target is narrower than gen ratio, crop sides
   if (targetRatio < genRatio) {
+    // Target is NARROWER than 16:9. Crop left and right.
+    // Example: 1080x1080 = 1.0 < 1.7778
+    // cropAmount = 1 - (targetRatio / genRatio)
     const cropFraction = 1 - (targetRatio / genRatio);
     return { generationRatio: '16:9', cropPolicy: 'crop-sides', cropAmount: cropFraction };
   }
@@ -158,18 +147,31 @@ export function validateArtifact(
     return { valid: false, dimensions: { width: 0, height: 0 }, fileSize: 0, format: result.mimeType, isMock: true, issues };
   }
 
-  // Decode image dimensions from base64
-  const bytes = atob(imageData);
-  let width = 0, height = 0;
+  // MIME check against target spec format
+  const expectedMime = `image/${targetSpec.format}`;
+  if (result.mimeType !== expectedMime) {
+    issues.push(`MIME ${result.mimeType} does not match target ${expectedMime}`);
+  }
+
+  // Decode base64 safely
+  let bytes: string;
+  try {
+    bytes = atob(imageData);
+  } catch {
+    issues.push('Invalid base64 data');
+    return { valid: false, dimensions: { width: 0, height: 0 }, fileSize: 0, format: result.mimeType, isMock: false, issues };
+  }
+
   if (bytes.length < 24) {
     issues.push('Image data too short to contain valid headers');
     return { valid: false, dimensions: { width: 0, height: 0 }, fileSize: 0, format: result.mimeType, isMock: false, issues };
   }
+
+  let width = 0, height = 0;
   if (bytes.slice(0, 4) === '\x89PNG') {
     width = (bytes.charCodeAt(16) << 24) | (bytes.charCodeAt(17) << 16) | (bytes.charCodeAt(18) << 8) | bytes.charCodeAt(19);
     height = (bytes.charCodeAt(20) << 24) | (bytes.charCodeAt(21) << 16) | (bytes.charCodeAt(22) << 8) | bytes.charCodeAt(23);
   } else if (bytes.slice(0, 3) === '\xff\xd8\xff') {
-    // JPEG — minimal header parsing (skip to SOF marker)
     issues.push('JPEG dimension parsing not implemented — cannot validate');
     return { valid: false, dimensions: { width: 0, height: 0 }, fileSize: 0, format: result.mimeType, isMock: false, issues };
   } else {
@@ -181,9 +183,12 @@ export function validateArtifact(
     issues.push(`Invalid dimensions: ${width}x${height}`);
   }
 
-  // MIME check
-  if (!result.mimeType.startsWith('image/')) {
-    issues.push(`Wrong MIME type: ${result.mimeType}`);
+  // Require exact target dimensions after post-processing
+  if (width !== targetSpec.width) {
+    issues.push(`Width ${width} does not match target ${targetSpec.width}`);
+  }
+  if (height !== targetSpec.height) {
+    issues.push(`Height ${height} does not match target ${targetSpec.height}`);
   }
 
   const fileSizeKB = Math.ceil((imageData.length * 3) / 4 / 1024);

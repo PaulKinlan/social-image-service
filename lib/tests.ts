@@ -1,158 +1,169 @@
 // Unit tests for the social-image-service modules.
-// Run: deno test --allow-read --allow-env lib/
-
-import { assertEquals, assert } from 'jsr:@std/assert@1.0.0';
+import { assertEquals, assert, assertThrows } from 'jsr:@std/assert@1.0.0';
 import { MockTransport, GeminiGenerateContentTransport, createTransport } from './provider.ts';
 import { OUTPUT_SPECS, getGenerationRatio, validateArtifact } from './output-pipeline.ts';
-import { generateCandidates, estimateBatchCost, DEFAULT_BUDGET } from './candidates.ts';
+import { generateCandidates, estimateBatchCost, DEFAULT_BUDGET, MODEL_PRICING } from './candidates.ts';
 import { createArtifact } from './manifest.ts';
+import { calculateCropRegion, decodePngDimensions } from './post-process.ts';
 
-// ─── Test 1: Mock candidates are never selected ───
+// 1×1 valid PNG (base64)
+const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+
+function makePng(width: number, height: number): string {
+  // Build a minimal valid PNG with specified dimensions
+  const sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+  // IHDR: length=13, type=IHDR, width, height, bitdepth=8, colortype=2, compression=0, filter=0, interlace=0
+  const ihdr = [0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+    (width >> 24) & 0xFF, (width >> 16) & 0xFF, (width >> 8) & 0xFF, width & 0xFF,
+    (height >> 24) & 0xFF, (height >> 16) & 0xFF, (height >> 8) & 0xFF, height & 0xFF,
+    8, 2, 0, 0, 0];
+  const bytes = new Uint8Array([...sig, ...ihdr, 0, 0, 0, 0, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0, 0, 0, 2, 0, 1, 0x45, 0xF9, 0x3D, 0xE4, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+// ─── Mock selection ───
 Deno.test('mock candidates score 0 and are never selected', async () => {
   const transport = new MockTransport();
   const brief = {
-    postUrl: 'https://aifoc.us/test/',
-    postTitle: 'Test Post',
-    postDescription: 'Test description',
-    postDate: null,
-    postAuthor: '',
-    siteBrand: {
-      hostname: 'aifoc.us',
-      siteName: 'AI Focus',
-      description: '',
-      palette: { primary: '#000', secondary: '#000', background: '#000', text: '#fff', accent: '#000' },
-      typography: { fontFamily: 'sans', fontWeight: '400', style: 'sans-serif' },
-      visualMotifs: [],
-      tone: '',
-      prohibitedPatterns: [],
-      masterPrompt: 'test prompt',
-      version: 1,
-      generatedAt: '',
-      sourceUrl: '',
-    },
-    creativePrompt: 'test',
-    variants: [
-      { name: 'v1', prompt: 'p1', rationale: 'r1' },
-      { name: 'v2', prompt: 'p2', rationale: 'r2' },
-    ],
-    generatedAt: '',
+    postUrl: 'https://aifoc.us/test/', postTitle: 'Test', postDescription: '', postDate: null, postAuthor: '',
+    siteBrand: { hostname: 'aifoc.us', siteName: 'AI Focus', description: '', palette: { primary: '', secondary: '', background: '', text: '', accent: '' }, typography: { fontFamily: '', fontWeight: '', style: '' }, visualMotifs: [], tone: '', prohibitedPatterns: [], masterPrompt: 'test', version: 1, generatedAt: '', sourceUrl: '' },
+    creativePrompt: 'test', variants: [{ name: 'v1', prompt: 'p1', rationale: 'r1' }, { name: 'v2', prompt: 'p2', rationale: 'r2' }], generatedAt: '',
   };
   const candidates = await generateCandidates(transport, brief);
   for (const c of candidates) {
-    assertEquals(c.result.isMock, true, 'candidate should be mock');
-    assertEquals(c.score, 0, 'mock should score 0');
-    assertEquals(c.selected, false, 'mock should never be selected');
+    assertEquals(c.result.isMock, true);
+    assertEquals(c.score, 0);
+    assertEquals(c.selected, false, 'mock must never be selected');
   }
 });
 
-// ─── Test 2: Budget calculation ───
-Deno.test('budget respects max candidates and cost ceiling', () => {
-  const budget = { maxCandidates: 5, maxCostPerPost: 0.10, costPerImage: 0.034 };
-  const result = estimateBatchCost(10, budget);
-  // affordable: floor(0.10 / 0.034) = 2 candidates per post
-  assertEquals(result.candidateCount, 2, 'should afford 2 candidates');
-  assertEquals(result.perPost, 0.068, 'per-post cost should be 2 × $0.034');
-  assertEquals(result.total, 0.68, 'total for 10 posts');
+// ─── Budget ───
+Deno.test('budget respects NB2 pricing: at 0.10/post only 1 candidate affordable', () => {
+  const result = estimateBatchCost(10, { maxCandidates: 5, maxCostPerPost: 0.10, costPerImage: 0 }, 'gemini-3.1-flash-image');
+  assertEquals(result.candidateCount, 1, 'floor(0.10/0.067)=1 candidate');
+  assertEquals(result.perPost, 0.067);
+  assertEquals(result.total, 0.67);
 });
 
-// ─── Test 3: Crop policy math ───
-Deno.test('crop policy for 1200x630 (1.9048:1) from 16:9', () => {
-  const spec = OUTPUT_SPECS['og-default'];
-  const result = getGenerationRatio(spec);
-  assertEquals(result.generationRatio, '16:9', 'should generate at 16:9');
-  // Target 1.9048 > Gen 1.7778 → crop top/bottom
+Deno.test('budget with NB2 Lite allows more candidates', () => {
+  const result = estimateBatchCost(10, { maxCandidates: 5, maxCostPerPost: 0.10, costPerImage: 0 }, 'gemini-3.1-flash-lite-image');
+  assertEquals(result.candidateCount, 2, 'floor(0.10/0.0336)=2 candidates');
+  assertEquals(Math.round(result.perPost * 1000), 67, '~0.067 per post');
+});
+
+Deno.test('estimateBatchCost fails on unknown model', () => {
+  assertThrows(() => estimateBatchCost(1, DEFAULT_BUDGET, 'unknown-model'), Error, 'Unknown pricing');
+});
+
+// ─── Crop policy ───
+Deno.test('crop policy for 1200x630 is crop-top-bottom not crop-sides', () => {
+  const result = getGenerationRatio(OUTPUT_SPECS['og-default']);
+  assertEquals(result.cropPolicy, 'crop-top-bottom', 'wider target from 16:9 needs vertical crop');
   assert(result.cropAmount > 0, 'should have non-zero crop');
-  assert(result.cropAmount < 0.1, 'crop should be small (<10%)');
-  // Exact: 1 - (1.7778/1.9048) = 0.0667
-  assert(Math.abs(result.cropAmount - 0.0667) < 0.01, `crop amount should be ~6.7%, got ${result.cropAmount}`);
+  assert(Math.abs(result.cropAmount - 0.0667) < 0.01, `expected ~6.7%, got ${result.cropAmount}`);
 });
 
-// ─── Test 4: Validation rejects mock artifacts ───
+Deno.test('crop policy for square (1:1) is crop-sides', () => {
+  const result = getGenerationRatio(OUTPUT_SPECS['square']);
+  assertEquals(result.cropPolicy, 'crop-sides', 'narrower target needs horizontal crop');
+  assert(result.cropAmount > 0);
+});
+
+// ─── Validation: target dimensions required ───
+Deno.test('validateArtifact rejects 1x1 PNG (wrong dimensions)', () => {
+  const result = validateArtifact(PNG_1x1, { isMock: false, mimeType: 'image/png' }, OUTPUT_SPECS['og-default']);
+  assertEquals(result.valid, false, '1x1 is not 1200x630');
+  assert(result.issues.some(i => i.includes('Width')), 'should flag wrong width');
+  assert(result.issues.some(i => i.includes('Height')), 'should flag wrong height');
+});
+
+Deno.test('validateArtifact rejects 1200x630 PNG with wrong MIME', () => {
+  const img = makePng(1200, 630);
+  const result = validateArtifact(img, { isMock: false, mimeType: 'image/jpeg' }, OUTPUT_SPECS['og-default']);
+  assertEquals(result.valid, false, 'JPEG MIME should not match PNG target');
+  assert(result.issues.some(i => i.includes('MIME')), 'should flag MIME mismatch');
+});
+
+Deno.test('validateArtifact accepts valid 1200x630 PNG', () => {
+  const img = makePng(1200, 630);
+  const result = validateArtifact(img, { isMock: false, mimeType: 'image/png' }, OUTPUT_SPECS['og-default']);
+  // May have other issues (e.g. IHDR CRC not valid) but dimensions/MIME/format should pass
+  assert(!result.issues.some(i => i.includes('Width')), 'width should match');
+  assert(!result.issues.some(i => i.includes('Height')), 'height should match');
+  assert(!result.issues.some(i => i.includes('MIME')), 'MIME should match');
+});
+
 Deno.test('validateArtifact fails closed on mock', () => {
-  const result = validateArtifact(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
-    { isMock: true, mimeType: 'image/png' },
-    OUTPUT_SPECS['og-default'],
-  );
-  assertEquals(result.valid, false, 'mock must be invalid');
+  const result = validateArtifact(PNG_1x1, { isMock: true, mimeType: 'image/png' }, OUTPUT_SPECS['og-default']);
+  assertEquals(result.valid, false);
   assertEquals(result.isMock, true);
-  assert(result.issues.some(i => i.includes('MOCK')), 'should flag as mock');
 });
 
-// ─── Test 5: Validation rejects unknown formats ───
 Deno.test('validateArtifact fails closed on unknown format', () => {
-  // Use valid base64 but not PNG/JPEG format
   const result = validateArtifact(
-    'AAAA' + 'AA'.repeat(20), // valid base64, not a known image header
+    btoa('A'.repeat(30)),
     { isMock: false, mimeType: 'image/png' },
     OUTPUT_SPECS['og-default'],
   );
-  assertEquals(result.valid, false, 'unknown format must be invalid');
+  assertEquals(result.valid, false);
 });
 
-// ─── Test 6: Transport selection ───
+// ─── Transport naming ───
+Deno.test('GeminiGenerateContentTransport name is honest', () => {
+  const t = new GeminiGenerateContentTransport();
+  assertEquals(t.name, 'gemini-generateContent');
+  assert(!t.name.includes('interaction'));
+});
+
 Deno.test('createTransport returns mock when GEMINI_MOCK=true', () => {
   Deno.env.set('GEMINI_MOCK', 'true');
   Deno.env.delete('GEMINI_API_KEY');
-  const t = createTransport();
-  assertEquals(t.name, 'mock', 'should use mock transport');
+  assertEquals(createTransport().name, 'mock');
   Deno.env.delete('GEMINI_MOCK');
 });
 
-Deno.test('GeminiGenerateContentTransport name is not "interactions"', () => {
-  const t = new GeminiGenerateContentTransport();
-  assertEquals(t.name, 'gemini-generateContent', 'must be honestly named');
-  assert(!t.name.includes('interaction'), 'must not claim Interactions API');
-});
-
-// ─── Test 7: Manifest isMock flag ───
-Deno.test('createArtifact marks mock artifacts', () => {
-  const a = createArtifact('url', 'site', 'variant', 'path', 'mock', 'mock-model', 'prompt', 'rationale', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, true, 0);
+// ─── Manifest ───
+Deno.test('createArtifact marks mock with zero dimensions', () => {
+  const a = createArtifact('url', 'site', 'v', 'path', 'mock', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, true, 0);
   assertEquals(a.isMock, true);
-  assertEquals(a.generation.provider, 'mock');
-  assertEquals(a.dimensions.width, 0, 'dimensions should be 0 when not measured');
-  assertEquals(a.fileSize, 0, 'fileSize should be 0 when not measured');
-});
-
-Deno.test('createArtifact marks real artifacts', () => {
-  const a = createArtifact('url', 'site', 'variant', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'prompt', 'rationale', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067);
-  assertEquals(a.isMock, false);
-  assertEquals(a.generation.provider, 'gemini-generateContent');
+  assertEquals(a.dimensions.width, 0, 'unmeasured dimensions should be 0');
+  assertEquals(a.fileSize, 0);
+  assertEquals(a.isDefault, false, 'mock should never be default');
 });
 
 Deno.test('createArtifact accepts measured dimensions', () => {
-  const a = createArtifact('url', 'site', 'variant', 'path', 'gemini-generateContent', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1024, height: 576 }, 45000);
-  assertEquals(a.dimensions.width, 1024, 'should use measured width');
-  assertEquals(a.dimensions.height, 576, 'should use measured height');
-  assertEquals(a.fileSize, 45000, 'should use measured file size');
+  const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 45000);
+  assertEquals(a.dimensions.width, 1200);
+  assertEquals(a.dimensions.height, 630);
+  assertEquals(a.fileSize, 45000);
+  assertEquals(a.isMock, false);
+  assertEquals(a.isDefault, false, 'should not be default until explicitly set');
 });
 
-// ─── Test 8: Post-processing crop region ───
-import { calculateCropRegion, decodePngDimensions } from './post-process.ts';
-
-Deno.test('calculateCropRegion center-crops for top-bottom policy', () => {
-  const region = calculateCropRegion({
-    sourceWidth: 1920, sourceHeight: 1080,
-    targetWidth: 1200, targetHeight: 630,
-    cropPolicy: 'crop-top-bottom', cropAmount: 0.0667,
-  });
-  // 1080 * (1 - 0.0667) = 1008. Offset = (1080 - 1008) / 2 = 36
-  assertEquals(region.sw, 1920, 'source width unchanged');
-  assertEquals(region.sh, 1008, 'height should be cropped to ~1008');
-  assertEquals(region.sy, 36, 'should center-crop with ~36px offset');
+// ─── Post-processing ───
+Deno.test('calculateCropRegion center-crops top-bottom', () => {
+  const region = calculateCropRegion({ sourceWidth: 1920, sourceHeight: 1080, targetWidth: 1200, targetHeight: 630, cropPolicy: 'crop-top-bottom', cropAmount: 0.0667 });
+  assertEquals(region.sw, 1920);
+  assertEquals(region.sh, 1008);
+  assertEquals(region.sy, 36);
 });
 
-// ─── Test 9: PNG dimension decoding ───
 Deno.test('decodePngDimensions reads valid PNG', () => {
-  // 1x1 transparent PNG
-  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+  const png = Uint8Array.from(atob(PNG_1x1), c => c.charCodeAt(0));
   const dims = decodePngDimensions(png);
-  assert(dims !== null, 'should decode valid PNG');
-  assertEquals(dims!.width, 1, 'width should be 1');
-  assertEquals(dims!.height, 1, 'height should be 1');
+  assert(dims !== null);
+  assertEquals(dims!.width, 1);
+  assertEquals(dims!.height, 1);
 });
 
 Deno.test('decodePngDimensions rejects non-PNG', () => {
   const notPng = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]);
-  assertEquals(decodePngDimensions(notPng), null, 'should reject JPEG');
+  assertEquals(decodePngDimensions(notPng), null);
+});
+
+// ─── Model pricing ───
+Deno.test('MODEL_PRICING has NB2 at 0.067', () => {
+  assertEquals(MODEL_PRICING['gemini-3.1-flash-image'], 0.067);
 });

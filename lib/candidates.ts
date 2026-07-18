@@ -11,11 +11,30 @@ export interface BudgetConfig {
   costPerImage: number;
 }
 
+// Pricing per model (verified from https://ai.google.dev/gemini-api/docs/pricing, retrieved 2026-07-18)
+// Key: model ID → cost per 1K-resolution image (standard tier)
+export const MODEL_PRICING: Record<string, number> = {
+  'gemini-3.1-flash-image': 0.067, // NB2 standard
+  'gemini-3.1-flash-lite-image': 0.0336, // NB2 Lite standard
+  'gemini-3-pro-image': 0.134, // NB Pro standard (1K/2K)
+  'gemini-2.5-flash-image': 0.039, // Legacy NB
+};
+
 export const DEFAULT_BUDGET: BudgetConfig = {
   maxCandidates: 2,
   maxCostPerPost: 0.10,
-  costPerImage: 0.034,
+  // Cost per image is resolved from MODEL_PRICING at call time, not hard-coded here.
+  // This default is used only if model pricing lookup fails.
+  costPerImage: 0,
 };
+
+function resolveCostPerImage(model: string): number {
+  const cost = MODEL_PRICING[model];
+  if (!cost || cost <= 0) {
+    throw new Error(`Unknown pricing for model ${model} — refusing to generate without verified cost`);
+  }
+  return cost;
+}
 
 export interface CandidateResult {
   variant: string;
@@ -47,7 +66,8 @@ export async function generateCandidates(
   _rubric: SelectionRubric = DEFAULT_RUBRIC,
   model: string = 'gemini-3.1-flash-image',
 ): Promise<CandidateResult[]> {
-  const budget = _budget;
+  const costPerImage = resolveCostPerImage(model);
+  const budget: BudgetConfig = { ..._budget, costPerImage };
   const affordableCount = Math.min(
     budget.maxCandidates,
     Math.floor(budget.maxCostPerPost / budget.costPerImage),
@@ -102,11 +122,13 @@ function scoreCandidate(candidate: CandidateResult): number | undefined {
 export function estimateBatchCost(
   postCount: number,
   budget: BudgetConfig = DEFAULT_BUDGET,
+  model: string = 'gemini-3.1-flash-image',
 ): { perPost: number; total: number; candidateCount: number } {
+  const costPerImage = resolveCostPerImage(model);
   const candidatesPerPost = Math.min(
     budget.maxCandidates,
-    Math.floor(budget.maxCostPerPost / budget.costPerImage),
+    Math.floor(budget.maxCostPerPost / costPerImage),
   );
-  const perPost = candidatesPerPost * budget.costPerImage;
+  const perPost = candidatesPerPost * costPerImage;
   return { perPost, total: perPost * postCount, candidateCount: candidatesPerPost };
 }

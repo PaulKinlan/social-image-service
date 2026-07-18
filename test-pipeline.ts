@@ -28,7 +28,12 @@ for (const c of candidates) {
 }
 
 console.log('\n=== 4. Creating versioned manifest ===');
-const selected = candidates.find(c => c.selected) || candidates[0];
+const selected = candidates.find(c => c.selected);
+if (!selected) {
+  console.log('No candidate was selected (all mock/unscored). Creating non-publishable draft record.');
+  console.log('PIPELINE STOPPED — cannot promote to artifact without a validated selection.');
+  Deno.exit(0);
+}
 const artifact = createArtifact(
   POST_URL,
   'aifoc.us',

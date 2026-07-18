@@ -110,7 +110,9 @@ export class GeminiGenerateContentTransport implements ProviderTransport {
     const parts: unknown[] = [{ text: config.prompt }];
     if (config.referenceImages) {
       for (const ref of config.referenceImages) {
-        parts.push({ inline_data: { mime_type: ref.mimeType, data: ref.data } });
+        // Google REST API uses inlineData/mimeType (camelCase), NOT inline_data/mime_type.
+        // Source: https://ai.google.dev/api/rest/v1beta/GenerateContentRequest (retrieved 2026-07-18)
+        parts.push({ inlineData: { mimeType: ref.mimeType, data: ref.data } });
       }
     }
 
@@ -136,10 +138,11 @@ export class GeminiGenerateContentTransport implements ProviderTransport {
     const data = await resp.json();
     for (const candidate of data.candidates || []) {
       for (const part of candidate.content?.parts || []) {
-        if (part.inline_data?.data) {
+        const inlineData = part.inlineData || part.inline_data; // accept both shapes
+        if (inlineData?.data) {
           return {
-            imageData: part.inline_data.data,
-            mimeType: part.inline_data.mime_type || 'image/png',
+            imageData: inlineData.data,
+            mimeType: inlineData.mimeType || inlineData.mime_type || 'image/png',
             interactionId: data.id || null,
             model: config.model,
             prompt: config.prompt,
