@@ -1,5 +1,6 @@
 // Versioned Image Artifact Manifest
 // Tracks provenance for each generated image: prompt, model, rationale, variants, source snapshot.
+// Mock artifacts are unmistakably marked and can never be published as production.
 
 export interface ImageArtifact {
   id: string; // unique hash
@@ -7,16 +8,19 @@ export interface ImageArtifact {
   site: string;
   variant: string; // 'editorial-clean', 'conceptual', 'text-forward', or custom
   isDefault: boolean;
+  isMock: boolean; // NEVER publish mock artifacts as production
   imageDataPath: string; // relative path to stored PNG
   thumbnailPath: string; // relative path to stored thumbnail
   generation: {
+    provider: string; // 'gemini-interactions', 'mock', etc.
     model: string;
     prompt: string;
     rationale: string;
-    referenceImages: string[]; // paths to reference images used
+    referenceImages: { path: string; role: string }[]; // reference images used
     interactionId: string | null;
     thinking: string | null;
     generatedAt: string;
+    estimatedCost: number | null; // USD
   };
   brand: {
     profileVersion: number;
@@ -30,7 +34,17 @@ export interface ImageArtifact {
   };
   dimensions: { width: number; height: number };
   fileSize: number; // bytes
-  overrides: { intent: string; appliedAt: string }[];
+  textPolicy: {
+    embeddedText: boolean;
+    overlayText: boolean;
+    legibility: 'legible' | 'illegible' | 'unknown';
+  };
+  overrides: { intent: string; appliedAt: string; result?: string }[];
+  validation: {
+    valid: boolean;
+    issues: string[];
+    validatedAt: string;
+  };
 }
 
 export interface ArtifactManifest {
@@ -44,11 +58,14 @@ export function createArtifact(
   site: string,
   variant: string,
   imagePath: string,
+  provider: string,
   model: string,
   prompt: string,
   rationale: string,
   post: { title: string; description: string; publishedDate: string | null; author: string },
   brandVersion: number,
+  isMock: boolean = false,
+  estimatedCost: number | null = null,
 ): ImageArtifact {
   return {
     id: crypto.randomUUID(),
@@ -56,9 +73,11 @@ export function createArtifact(
     site,
     variant,
     isDefault: false,
+    isMock,
     imageDataPath: imagePath,
     thumbnailPath: imagePath.replace('.png', '-thumb.png'),
     generation: {
+      provider,
       model,
       prompt,
       rationale,
@@ -66,6 +85,7 @@ export function createArtifact(
       interactionId: null,
       thinking: null,
       generatedAt: new Date().toISOString(),
+      estimatedCost,
     },
     brand: {
       profileVersion: brandVersion,
@@ -74,7 +94,17 @@ export function createArtifact(
     post,
     dimensions: { width: 1200, height: 630 },
     fileSize: 0,
+    textPolicy: {
+      embeddedText: false,
+      overlayText: false,
+      legibility: 'unknown',
+    },
     overrides: [],
+    validation: {
+      valid: false,
+      issues: [],
+      validatedAt: new Date().toISOString(),
+    },
   };
 }
 
