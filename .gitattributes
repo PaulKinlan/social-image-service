@@ -1,1 +1,3 @@
 *.wasm filter=lfs diff=lfs merge=lfs
+*.wasm filter=lfs diff=lfs merge=lfs
+*.ttf filter=lfs diff=lfs merge=lfs
