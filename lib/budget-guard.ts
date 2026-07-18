@@ -7,7 +7,7 @@ export interface BudgetLimits {
 }
 
 export class CallBudgetGuard {
-  private limits: BudgetLimits;
+  limits: BudgetLimits;
   callsMade = 0;
   spentUsd = 0;
   private exhausted = false;
