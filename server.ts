@@ -50,7 +50,7 @@ Deno.serve({ port: PORT }, async (req: Request) => {
       const png = await renderImage(meta.title, meta.description, meta.siteName, { brand });
 
       // Return as PNG with long cache headers
-      return new Response(png, {
+      return new Response(new Uint8Array(png), {
         headers: {
           'Content-Type': 'image/png',
           'Cache-Control': 'public, immutable, max-age=31536000',

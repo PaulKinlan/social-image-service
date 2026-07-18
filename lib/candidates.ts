@@ -6,18 +6,15 @@ import type { ProviderTransport, ImageGenerationConfig, ImageGenerationResult } 
 import type { PostCreativeBrief } from './creative-brief.ts';
 
 export interface BudgetConfig {
-  /** Maximum number of candidates to generate per post. */
   maxCandidates: number;
-  /** Maximum cost in USD per post. */
   maxCostPerPost: number;
-  /** Cost per image (varies by model). */
   costPerImage: number;
 }
 
 export const DEFAULT_BUDGET: BudgetConfig = {
-  maxCandidates: 2, // Generate 2 candidates, not always 3
-  maxCostPerPost: 0.10, // $0.10 max per post
-  costPerImage: 0.034, // NB2 Lite rate; adjust for NB2/Pro
+  maxCandidates: 2,
+  maxCostPerPost: 0.10,
+  costPerImage: 0.034,
 };
 
 export interface CandidateResult {
@@ -25,18 +22,14 @@ export interface CandidateResult {
   result: ImageGenerationResult;
   prompt: string;
   rationale: string;
-  score?: number; // selection rubric score (0-100)
+  score?: number;
   selected: boolean;
 }
 
 export interface SelectionRubric {
-  /** Weight for visual quality (0-1). */
   visualQuality: number;
-  /** Weight for brand consistency (0-1). */
   brandConsistency: number;
-  /** Weight for text legibility (0-1). */
   textLegibility: number;
-  /** Weight for content relevance (0-1). */
   contentRelevance: number;
 }
 
@@ -47,18 +40,14 @@ export const DEFAULT_RUBRIC: SelectionRubric = {
   contentRelevance: 0.2,
 };
 
-/**
- * Generate candidates for a post within budget.
- * Selects the best candidate using the rubric.
- */
 export async function generateCandidates(
   transport: ProviderTransport,
   brief: PostCreativeBrief,
-  budget: BudgetConfig = DEFAULT_BUDGET,
-  rubric: SelectionRubric = DEFAULT_RUBRIC,
+  _budget: BudgetConfig = DEFAULT_BUDGET,
+  _rubric: SelectionRubric = DEFAULT_RUBRIC,
   model: string = 'gemini-3.1-flash-image',
 ): Promise<CandidateResult[]> {
-  // Determine how many candidates we can afford
+  const budget = _budget;
   const affordableCount = Math.min(
     budget.maxCandidates,
     Math.floor(budget.maxCostPerPost / budget.costPerImage),
@@ -68,7 +57,6 @@ export async function generateCandidates(
     throw new Error(`Budget insufficient: max $${budget.maxCostPerPost} / $${budget.costPerImage} per image`);
   }
 
-  // Select which variants to try (from the brief's variant list)
   const variants = brief.variants.slice(0, affordableCount);
   const candidates: CandidateResult[] = [];
 
@@ -90,38 +78,27 @@ export async function generateCandidates(
       selected: false,
     };
 
-    // Score the candidate (in production, this uses vision analysis)
-    candidate.score = scoreCandidate(candidate, rubric);
+    candidate.score = scoreCandidate(candidate);
     candidates.push(candidate);
   }
 
-  // Select the highest-scoring candidate
-  if (candidates.length > 0) {
-    candidates.sort((a, b) => (b.score || 0) - (a.score || 0));
-    candidates[0].selected = true;
+  // Select the highest-scoring NON-MOCK candidate. If all are mock/unscored, select none. Fail closed.
+  const selectable = candidates.filter(c => !c.result.isMock && c.score !== undefined && c.score > 0);
+  if (selectable.length > 0) {
+    selectable.sort((a, b) => (b.score || 0) - (a.score || 0));
+    selectable[0].selected = true;
   }
 
   return candidates;
 }
 
-/**
- * Score a candidate using the rubric.
- * In production, this uses vision analysis (Gemini vision, human review, or heuristics).
- * For now, mock candidates get score 0; real candidates get a placeholder score.
- */
-function scoreCandidate(candidate: CandidateResult, rubric: SelectionRubric): number {
-  if (candidate.result.isMock) {
-    return 0; // Mock candidates always score 0 — should never be selected for production
-  }
-
-  // TODO: implement real scoring via vision analysis
-  // For now, return a neutral score that can be overridden by manual selection
-  return 50;
+function scoreCandidate(candidate: CandidateResult): number | undefined {
+  if (candidate.result.isMock) return 0;
+  // TODO: implement real scoring via vision analysis (Gemini vision, human review)
+  // Until then: undefined = unscored = not selectable
+  return undefined;
 }
 
-/**
- * Calculate total cost for a batch of posts.
- */
 export function estimateBatchCost(
   postCount: number,
   budget: BudgetConfig = DEFAULT_BUDGET,
@@ -131,9 +108,5 @@ export function estimateBatchCost(
     Math.floor(budget.maxCostPerPost / budget.costPerImage),
   );
   const perPost = candidatesPerPost * budget.costPerImage;
-  return {
-    perPost,
-    total: perPost * postCount,
-    candidateCount: candidatesPerPost,
-  };
+  return { perPost, total: perPost * postCount, candidateCount: candidatesPerPost };
 }

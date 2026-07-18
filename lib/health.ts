@@ -111,7 +111,8 @@ export async function checkSite(site: SiteConfig): Promise<HealthCheckResult[]> 
       results.push(result);
       console.log(`  ${site.hostname}: ${url.split('/').pop() || '/'} → ${result.issues.length} issues`);
     } catch (e) {
-      console.error(`  ${site.hostname}: FAILED ${url}: ${e.message}`);
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`  ${site.hostname}: FAILED ${url}: ${msg}`);
     }
   }
   return results;
