@@ -129,15 +129,31 @@ Google provides an official JavaScript/TypeScript SDK (`@google/genai`). Deno ca
 
 ---
 
-## Pricing Summary
+## Pricing Summary (Verified from Official Pricing Page)
 
-| Model | Cost per image | At 89 posts |
-|---|---|---|
-| NB2 Lite | $0.034 | ~$3.03 total |
-| NB2 | Higher (exact TBD) | TBD |
-| NB Pro | Premium (exact TBD) | TBD |
+**Source:** https://ai.google.dev/gemini-api/docs/pricing (retrieved 2026-07-18)
 
-**Source:** https://ai.google.dev/gemini-api/docs/image-generation and https://ai.google.dev/gemini-api/docs/pricing
+Image output is priced per 1M tokens. Each image consumes a fixed number of tokens based on resolution:
+- 0.5K (512px): 747 tokens
+- 1K (1024px): 1,120 tokens
+- 2K (2048px): 1,680 tokens
+- 4K (4096px): 2,520 tokens
+
+| Model | API ID | Standard: per 1K image | Flash Lite tier: per 1K image |
+|---|---|---|---|
+| **Nano Banana 2** | `gemini-3.1-flash-image` | **$0.067** | $0.034 |
+| **Nano Banana 2 Lite** | `gemini-3.1-flash-lite-image` | **$0.0336** | $0.0168 |
+| **Nano Banana Pro** | `gemini-3-pro-image` | Higher (exact TBD — pricing page section truncated) | — |
+| Legacy NB | `gemini-2.5-flash-image` | Deprecated | — |
+
+**At 89 posts (2 candidates each, NB2 Standard tier):**
+89 × 2 × $0.067 = **~$11.93 total**
+
+**At 89 posts (1 candidate, NB2 Lite Standard tier):**
+89 × $0.0336 = **~$2.99 total**
+
+Input tokens also apply (prompt text + reference images): $0.50/1M tokens (NB2 Standard).
+For a typical 2,000-token prompt, that's ~$0.001 per generation — negligible.
 
 ---
 
