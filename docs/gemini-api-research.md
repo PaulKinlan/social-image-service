@@ -131,28 +131,43 @@ Google provides an official JavaScript/TypeScript SDK (`@google/genai`). Deno ca
 
 ## Pricing Summary (Verified from Official Pricing Page)
 
-**Source:** https://ai.google.dev/gemini-api/docs/pricing (retrieved 2026-07-18)
+**Source:** https://ai.google.dev/gemini-api/docs/pricing (retrieved 2026-07-18, page last updated 2026-07-09 UTC)
 
-Image output is priced per 1M tokens. Each image consumes a fixed number of tokens based on resolution:
+Image output is priced per 1M tokens. Token consumption per resolution (from official page footnotes):
 - 0.5K (512px): 747 tokens
-- 1K (1024px): 1,120 tokens
-- 2K (2048px): 1,680 tokens
-- 4K (4096px): 2,520 tokens
+- 1K (1024×1024px): 1,120 tokens
+- 2K (2048×2048px): 1,680 tokens
+- 4K (4096×4096px): 2,520 tokens (NB2/NB2 Lite); 2,000 tokens (NB Pro)
 
-| Model | API ID | Standard: per 1K image | Flash Lite tier: per 1K image |
+| Model | API ID | Standard: per 1K image | Flash-Lite tier: per 1K image |
 |---|---|---|---|
-| **Nano Banana 2** | `gemini-3.1-flash-image` | **$0.067** | $0.034 |
-| **Nano Banana 2 Lite** | `gemini-3.1-flash-lite-image` | **$0.0336** | $0.0168 |
-| **Nano Banana Pro** | `gemini-3-pro-image` | Higher (exact TBD — pricing page section truncated) | — |
-| Legacy NB | `gemini-2.5-flash-image` | Deprecated | — |
+| **Nano Banana 2** | `gemini-3.1-flash-image` | **$0.067** (images at $60/1M) | $0.034 (images at $30/1M) |
+| **Nano Banana 2 Lite** | `gemini-3.1-flash-lite-image` | **$0.0336** (images at $30/1M) | $0.0168 (images at $15/1M) |
+| **Nano Banana Pro** | `gemini-3-pro-image` | **$0.134** per 1K/2K image (images at $120/1M, 1,120 tokens); **$0.24** per 4K image (2,000 tokens) | $0.067 per 1K/2K image (images at $60/1M); $0.12 per 4K image |
+| Legacy NB | `gemini-2.5-flash-image` | **$0.039** per image (images at $30/1M, 1,290 tokens). Page states: preview model. | $0.0195 per image (images at $15/1M) |
 
-**At 89 posts (2 candidates each, NB2 Standard tier):**
-89 × 2 × $0.067 = **~$11.93 total**
+**NB Pro pricing detail** (section: `#gemini-3-pro-image`):
+- Input: $2.00/1M (text/image), equivalent to $0.0011 per image (560 tokens)
+- Output images: $120/1M tokens
+- 1K/2K images consume 1,120 tokens → $0.134 per image
+- 4K images consume 2,000 tokens → $0.24 per image
+- Flash-Lite tier: Input $1.00/1M, Output images $60/1M → $0.067 per 1K/2K, $0.12 per 4K
 
-**At 89 posts (1 candidate, NB2 Lite Standard tier):**
-89 × $0.0336 = **~$2.99 total**
+**Legacy NB pricing detail** (section: `#gemini-2.5-flash-image`):
+- Input: $0.30/1M (text/image)
+- Output images: $30/1M tokens
+- Images consume 1,290 tokens → $0.039 per image
+- Page label: "Preview models may change before becoming stable"
 
-Input tokens also apply (prompt text + reference images): $0.50/1M tokens (NB2 Standard).
+**Cost estimate at 89 posts (default model NB2, standard tier, 2 candidates each):**
+89 × 2 × $0.067 = **~$11.93**
+
+**Cost estimate at 89 posts (NB2 Lite, standard tier, 1 candidate each):**
+89 × $0.0336 = **~$2.99**
+
+Input tokens also apply (prompt text + reference images):
+- NB2 standard: $0.50/1M (text/image)
+- NB2 Lite standard: $0.25/1M (text/image)
 For a typical 2,000-token prompt, that's ~$0.001 per generation — negligible.
 
 ---
@@ -170,5 +185,6 @@ For a typical 2,000-token prompt, that's ~$0.001 per generation — negligible.
 
 1. Confirm the Interactions API REST endpoint for Deno (the Python SDK abstracts this)
 2. Test `npm:@google/genai` import in Deno Deploy
-3. Verify exact NB2 pricing (docs show NB2 Lite at $0.034 but NB2/Pro pricing needs confirmation)
-4. Test with real credential (currently in mock mode per Paul's security requirement)
+3. ~~Verify exact NB Pro pricing~~ DONE: $0.134 per 1K/2K, $0.24 per 4K (section `#gemini-3-pro-image`, retrieved 2026-07-18)
+4. Legacy NB (`gemini-2.5-flash-image`) page label is "preview model" — NOT explicitly marked "deprecated" on the pricing page. The image-generation docs page says "we strongly recommend" migration to NB2 Lite but does not use the word "deprecated". Correcting prior claims.
+5. Test with real credential (currently in mock mode per Paul's security requirement)
