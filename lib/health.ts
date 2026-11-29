@@ -1,5 +1,5 @@
 // Site Health Monitor — scheduled SEO/performance/accessibility checks
-// Runs on Deno Deploy with a cron trigger. Stores results in Deno KV.
+// Pure fetch-based checks; can be driven from a Workers Cron Trigger.
 
 export interface SiteConfig {
   hostname: string;

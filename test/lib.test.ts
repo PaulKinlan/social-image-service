@@ -1,11 +1,12 @@
-// Unit tests for the social-image-service modules.
-import { assertEquals, assert, assertThrows } from 'jsr:@std/assert@1.0.0';
-import { MockTransport, GeminiGenerateContentTransport, createTransport } from './provider.ts';
-import { OUTPUT_SPECS, getGenerationRatio, validateArtifact } from './output-pipeline.ts';
-import { generateCandidates, estimateBatchCost, DEFAULT_BUDGET, MODEL_PRICING } from './candidates.ts';
-import { createArtifact } from './manifest.ts';
-import { calculateCropRegion, decodePngDimensions } from './post-process.ts';
-import { checkPublishable } from './publish-gate.ts';
+// Unit tests for the social-image-service modules (ported from Deno `lib/tests.ts`).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MockTransport, GeminiGenerateContentTransport, createTransport } from '../lib/provider.ts';
+import { OUTPUT_SPECS, getGenerationRatio, validateArtifact } from '../lib/output-pipeline.ts';
+import { generateCandidates, estimateBatchCost, DEFAULT_BUDGET, MODEL_PRICING } from '../lib/candidates.ts';
+import { createArtifact } from '../lib/manifest.ts';
+import { calculateCropRegion, decodePngDimensions } from '../lib/post-process.ts';
+import { checkPublishable } from '../lib/publish-gate.ts';
+import { CallBudgetGuard } from '../lib/budget-guard.ts';
 
 // 1×1 valid PNG (base64)
 const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
@@ -25,7 +26,7 @@ function makePng(width: number, height: number): string {
 }
 
 // ─── Mock selection ───
-Deno.test('mock candidates score 0 and are never selected', async () => {
+it('mock candidates score 0 and are never selected', async () => {
   const transport = new MockTransport();
   const brief = {
     postUrl: 'https://aifoc.us/test/', postTitle: 'Test', postDescription: '', postDate: null, postAuthor: '',
@@ -34,143 +35,141 @@ Deno.test('mock candidates score 0 and are never selected', async () => {
   };
   const candidates = await generateCandidates(transport, brief);
   for (const c of candidates) {
-    assertEquals(c.result.isMock, true);
-    assertEquals(c.score, 0);
-    assertEquals(c.selected, false, 'mock must never be selected');
+    expect(c.result.isMock).toEqual(true);
+    expect(c.score).toEqual(0);
+    expect(c.selected, 'mock must never be selected').toEqual(false);
   }
 });
 
 // ─── Budget ───
-Deno.test('budget respects NB2 pricing: at 0.10/post only 1 candidate affordable', () => {
+it('budget respects NB2 pricing: at 0.10/post only 1 candidate affordable', () => {
   const result = estimateBatchCost(10, { maxCandidates: 5, maxCostPerPost: 0.10, costPerImage: 0 }, 'gemini-3.1-flash-image');
-  assertEquals(result.candidateCount, 1, 'floor(0.10/0.067)=1 candidate');
-  assertEquals(result.perPost, 0.067);
-  assertEquals(result.total, 0.67);
+  expect(result.candidateCount, 'floor(0.10/0.067)=1 candidate').toEqual(1);
+  expect(result.perPost).toEqual(0.067);
+  expect(result.total).toEqual(0.67);
 });
 
-Deno.test('budget with NB2 Lite allows more candidates', () => {
+it('budget with NB2 Lite allows more candidates', () => {
   const result = estimateBatchCost(10, { maxCandidates: 5, maxCostPerPost: 0.10, costPerImage: 0 }, 'gemini-3.1-flash-lite-image');
-  assertEquals(result.candidateCount, 2, 'floor(0.10/0.0336)=2 candidates');
-  assertEquals(Math.round(result.perPost * 1000), 67, '~0.067 per post');
+  expect(result.candidateCount, 'floor(0.10/0.0336)=2 candidates').toEqual(2);
+  expect(Math.round(result.perPost * 1000), '~0.067 per post').toEqual(67);
 });
 
-Deno.test('estimateBatchCost fails on unknown model', () => {
-  assertThrows(() => estimateBatchCost(1, DEFAULT_BUDGET, 'unknown-model'), Error, 'Unknown pricing');
+it('estimateBatchCost fails on unknown model', () => {
+  expect(() => estimateBatchCost(1, DEFAULT_BUDGET, 'unknown-model')).toThrow('Unknown pricing');
 });
 
 // ─── Crop policy ───
-Deno.test('crop policy for 1200x630 is crop-top-bottom not crop-sides', () => {
+it('crop policy for 1200x630 is crop-top-bottom not crop-sides', () => {
   const result = getGenerationRatio(OUTPUT_SPECS['og-default']);
-  assertEquals(result.cropPolicy, 'crop-top-bottom', 'wider target from 16:9 needs vertical crop');
-  assert(result.cropAmount > 0, 'should have non-zero crop');
-  assert(Math.abs(result.cropAmount - 0.0667) < 0.01, `expected ~6.7%, got ${result.cropAmount}`);
+  expect(result.cropPolicy, 'wider target from 16:9 needs vertical crop').toEqual('crop-top-bottom');
+  expect(result.cropAmount > 0, 'should have non-zero crop').toBe(true);
+  expect(Math.abs(result.cropAmount - 0.0667) < 0.01, `expected ~6.7%, got ${result.cropAmount}`).toBe(true);
 });
 
-Deno.test('crop policy for square (1:1) is crop-sides', () => {
+it('crop policy for square (1:1) is crop-sides', () => {
   const result = getGenerationRatio(OUTPUT_SPECS['square']);
-  assertEquals(result.cropPolicy, 'crop-sides', 'narrower target needs horizontal crop');
-  assert(result.cropAmount > 0);
+  expect(result.cropPolicy, 'narrower target needs horizontal crop').toEqual('crop-sides');
+  expect(result.cropAmount > 0).toBe(true);
 });
 
 // ─── Validation: target dimensions required ───
-Deno.test('validateArtifact rejects 1x1 PNG (wrong dimensions)', () => {
+it('validateArtifact rejects 1x1 PNG (wrong dimensions)', () => {
   const result = validateArtifact(PNG_1x1, { isMock: false, mimeType: 'image/png' }, OUTPUT_SPECS['og-default']);
-  assertEquals(result.valid, false, '1x1 is not 1200x630');
-  assert(result.issues.some(i => i.includes('Width')), 'should flag wrong width');
-  assert(result.issues.some(i => i.includes('Height')), 'should flag wrong height');
+  expect(result.valid, '1x1 is not 1200x630').toEqual(false);
+  expect(result.issues.some(i => i.includes('Width')), 'should flag wrong width').toBe(true);
+  expect(result.issues.some(i => i.includes('Height')), 'should flag wrong height').toBe(true);
 });
 
-Deno.test('validateArtifact rejects 1200x630 PNG with wrong MIME', () => {
+it('validateArtifact rejects 1200x630 PNG with wrong MIME', () => {
   const img = makePng(1200, 630);
   const result = validateArtifact(img, { isMock: false, mimeType: 'image/jpeg' }, OUTPUT_SPECS['og-default']);
-  assertEquals(result.valid, false, 'JPEG MIME should not match PNG target');
-  assert(result.issues.some(i => i.includes('MIME')), 'should flag MIME mismatch');
+  expect(result.valid, 'JPEG MIME should not match PNG target').toEqual(false);
+  expect(result.issues.some(i => i.includes('MIME')), 'should flag MIME mismatch').toBe(true);
 });
 
-Deno.test('validateArtifact accepts valid 1200x630 PNG', () => {
+it('validateArtifact accepts valid 1200x630 PNG', () => {
   const img = makePng(1200, 630);
   const result = validateArtifact(img, { isMock: false, mimeType: 'image/png' }, OUTPUT_SPECS['og-default']);
   // May have other issues (e.g. IHDR CRC not valid) but dimensions/MIME/format should pass
-  assert(!result.issues.some(i => i.includes('Width')), 'width should match');
-  assert(!result.issues.some(i => i.includes('Height')), 'height should match');
-  assert(!result.issues.some(i => i.includes('MIME')), 'MIME should match');
+  expect(!result.issues.some(i => i.includes('Width')), 'width should match').toBe(true);
+  expect(!result.issues.some(i => i.includes('Height')), 'height should match').toBe(true);
+  expect(!result.issues.some(i => i.includes('MIME')), 'MIME should match').toBe(true);
 });
 
-Deno.test('validateArtifact fails closed on mock', () => {
+it('validateArtifact fails closed on mock', () => {
   const result = validateArtifact(PNG_1x1, { isMock: true, mimeType: 'image/png' }, OUTPUT_SPECS['og-default']);
-  assertEquals(result.valid, false);
-  assertEquals(result.isMock, true);
+  expect(result.valid).toEqual(false);
+  expect(result.isMock).toEqual(true);
 });
 
-Deno.test('validateArtifact fails closed on unknown format', () => {
+it('validateArtifact fails closed on unknown format', () => {
   const result = validateArtifact(
     btoa('A'.repeat(30)),
     { isMock: false, mimeType: 'image/png' },
     OUTPUT_SPECS['og-default'],
   );
-  assertEquals(result.valid, false);
+  expect(result.valid).toEqual(false);
 });
 
 // ─── Transport naming ───
-Deno.test('GeminiGenerateContentTransport name is honest', () => {
+it('GeminiGenerateContentTransport name is honest', () => {
   const t = new GeminiGenerateContentTransport();
-  assertEquals(t.name, 'gemini-generateContent');
-  assert(!t.name.includes('interaction'));
+  expect(t.name).toEqual('gemini-generateContent');
+  expect(!t.name.includes('interaction')).toBe(true);
 });
 
-Deno.test('createTransport returns mock when GEMINI_MOCK=true', () => {
-  Deno.env.set('GEMINI_MOCK', 'true');
-  Deno.env.delete('GEMINI_API_KEY');
-  assertEquals(createTransport().name, 'mock');
-  Deno.env.delete('GEMINI_MOCK');
+it('createTransport returns mock when GEMINI_MOCK=true', () => {
+  expect(createTransport({ GEMINI_MOCK: 'true' }).name).toEqual('mock');
+  expect(createTransport({ GEMINI_MOCK: 'true', GEMINI_API_KEY: 'k' }).name).toEqual('mock');
 });
 
 // ─── Manifest ───
-Deno.test('createArtifact marks mock with zero dimensions', () => {
+it('createArtifact marks mock with zero dimensions', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'mock', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, true, 0);
-  assertEquals(a.isMock, true);
-  assertEquals(a.dimensions.width, 0, 'unmeasured dimensions should be 0');
-  assertEquals(a.fileSize, 0);
-  assertEquals(a.isDefault, false, 'mock should never be default');
+  expect(a.isMock).toEqual(true);
+  expect(a.dimensions.width, 'unmeasured dimensions should be 0').toEqual(0);
+  expect(a.fileSize).toEqual(0);
+  expect(a.isDefault, 'mock should never be default').toEqual(false);
 });
 
-Deno.test('createArtifact accepts measured dimensions', () => {
+it('createArtifact accepts measured dimensions', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 45000);
-  assertEquals(a.dimensions.width, 1200);
-  assertEquals(a.dimensions.height, 630);
-  assertEquals(a.fileSize, 45000);
-  assertEquals(a.isMock, false);
-  assertEquals(a.isDefault, false, 'should not be default until explicitly set');
+  expect(a.dimensions.width).toEqual(1200);
+  expect(a.dimensions.height).toEqual(630);
+  expect(a.fileSize).toEqual(45000);
+  expect(a.isMock).toEqual(false);
+  expect(a.isDefault, 'should not be default until explicitly set').toEqual(false);
 });
 
 // ─── Post-processing ───
-Deno.test('calculateCropRegion center-crops top-bottom', () => {
+it('calculateCropRegion center-crops top-bottom', () => {
   const region = calculateCropRegion({ sourceWidth: 1920, sourceHeight: 1080, targetWidth: 1200, targetHeight: 630, cropPolicy: 'crop-top-bottom', cropAmount: 0.0667 });
-  assertEquals(region.sw, 1920);
-  assertEquals(region.sh, 1008);
-  assertEquals(region.sy, 36);
+  expect(region.sw).toEqual(1920);
+  expect(region.sh).toEqual(1008);
+  expect(region.sy).toEqual(36);
 });
 
-Deno.test('decodePngDimensions reads valid PNG', () => {
+it('decodePngDimensions reads valid PNG', () => {
   const png = Uint8Array.from(atob(PNG_1x1), c => c.charCodeAt(0));
   const dims = decodePngDimensions(png);
-  assert(dims !== null);
-  assertEquals(dims!.width, 1);
-  assertEquals(dims!.height, 1);
+  expect(dims !== null).toBe(true);
+  expect(dims!.width).toEqual(1);
+  expect(dims!.height).toEqual(1);
 });
 
-Deno.test('decodePngDimensions rejects non-PNG', () => {
+it('decodePngDimensions rejects non-PNG', () => {
   const notPng = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]);
-  assertEquals(decodePngDimensions(notPng), null);
+  expect(decodePngDimensions(notPng)).toEqual(null);
 });
 
 // ─── Model pricing ───
-Deno.test('MODEL_PRICING has NB2 at 0.067', () => {
-  assertEquals(MODEL_PRICING['gemini-3.1-flash-image'], 0.067);
+it('MODEL_PRICING has NB2 at 0.067', () => {
+  expect(MODEL_PRICING['gemini-3.1-flash-image']).toEqual(0.067);
 });
 
 // ─── Contract fixture: no key in URL, body, or logs ───
-Deno.test('GeminiGenerateContentTransport: no key in URL', async () => {
+it('GeminiGenerateContentTransport: no key in URL', async () => {
   const realFetch = globalThis.fetch;
   let capturedUrl = '';
   let capturedBody = '';
@@ -185,120 +184,117 @@ Deno.test('GeminiGenerateContentTransport: no key in URL', async () => {
   }) as typeof fetch;
 
   try {
-    Deno.env.set('GEMINI_API_KEY', 'sk-secret-key-12345');
-    const transport = new GeminiGenerateContentTransport();
+    const transport = new GeminiGenerateContentTransport({ GEMINI_API_KEY: 'sk-secret-key-12345' });
     await transport.generate({ model: 'gemini-3.1-flash-image', prompt: 'test' });
 
     // URL must not contain the key
-    assert(!capturedUrl.includes('sk-secret-key-12345'), 'URL must not contain API key');
-    assert(!capturedUrl.includes('key='), 'URL must not contain key= parameter');
+    expect(!capturedUrl.includes('sk-secret-key-12345'), 'URL must not contain API key').toBe(true);
+    expect(!capturedUrl.includes('key='), 'URL must not contain key= parameter').toBe(true);
     // Body must not contain the key
-    assert(!capturedBody.includes('sk-secret-key-12345'), 'Request body must not contain API key');
+    expect(!capturedBody.includes('sk-secret-key-12345'), 'Request body must not contain API key').toBe(true);
   } finally {
     globalThis.fetch = realFetch;
-    Deno.env.delete('GEMINI_API_KEY');
   }
 });
 
 // ─── Budget guard ───
-import { CallBudgetGuard } from './budget-guard.ts';
 
-Deno.test('budget guard allows first call under limit', () => {
+it('budget guard allows first call under limit', () => {
   const guard = new CallBudgetGuard({ maxCalls: 1, maxCostUsd: 0.10 });
-  assert(guard.tryConsume(0.067) === true, 'first call within budget should succeed');
+  expect(guard.tryConsume(0.067) === true, 'first call within budget should succeed').toBe(true);
 });
 
-Deno.test('budget guard rejects second call', () => {
+it('budget guard rejects second call', () => {
   const guard = new CallBudgetGuard({ maxCalls: 1, maxCostUsd: 0.10 });
-  assertEquals(guard.tryConsume(0.067), true);
-  assertEquals(guard.tryConsume(0.067), false, 'second call exceeds call limit');
+  expect(guard.tryConsume(0.067)).toEqual(true);
+  expect(guard.tryConsume(0.067), 'second call exceeds call limit').toEqual(false);
 });
 
-Deno.test('budget guard rejects over-cost call', () => {
+it('budget guard rejects over-cost call', () => {
   const guard = new CallBudgetGuard({ maxCalls: 5, maxCostUsd: 0.05 });
-  assertEquals(guard.tryConsume(0.067), false, 'single call exceeds cost limit');
+  expect(guard.tryConsume(0.067), 'single call exceeds cost limit').toEqual(false);
 });
 
-Deno.test('budget guard tracks spent', () => {
+it('budget guard tracks spent', () => {
   const guard = new CallBudgetGuard({ maxCalls: 3, maxCostUsd: 0.20 });
   guard.tryConsume(0.067);
   guard.tryConsume(0.034);
-  assertEquals(guard.callsMade, 2);
-  assertEquals(Math.round(guard.spentUsd * 1000), 101, '~0.101 spent');
+  expect(guard.callsMade).toEqual(2);
+  expect(Math.round(guard.spentUsd * 1000), '~0.101 spent').toEqual(101);
 });
 
 // ─── Publication gate tests ───
 const OG_SPEC = OUTPUT_SPECS['og-default'];
 
-Deno.test('publish gate rejects mock artifact', () => {
+it('publish gate rejects mock artifact', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'mock', 'model', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, true, 0);
   a.isDefault = true;
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('mock')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('mock'))).toBe(true);
 });
 
-Deno.test('publish gate rejects unselected artifact', () => {
+it('publish gate rejects unselected artifact', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 50000);
   // isDefault stays false
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('not marked as default')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('not marked as default'))).toBe(true);
 });
 
-Deno.test('publish gate rejects unvalidated artifact', () => {
+it('publish gate rejects unvalidated artifact', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 50000);
   a.isDefault = true;
   const check = checkPublishable(a, null, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('No validation')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('No validation'))).toBe(true);
 });
 
-Deno.test('publish gate rejects wrong dimensions', () => {
+it('publish gate rejects wrong dimensions', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1024, height: 576 }, 50000);
   a.isDefault = true;
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1024, height: 576 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('1024x576') && r.includes('1200x630')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('1024x576') && r.includes('1200x630'))).toBe(true);
 });
 
-Deno.test('publish gate rejects zero file size', () => {
+it('publish gate rejects zero file size', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 0);
   a.isDefault = true;
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('size is 0')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('size is 0'))).toBe(true);
 });
 
-Deno.test('publish gate rejects provenance-incomplete artifact', () => {
+it('publish gate rejects provenance-incomplete artifact', () => {
   const a = createArtifact('url', 'site', 'v', 'path', '', '', '', '', { title: 't', description: 'd', publishedDate: null, author: '' }, 0, false, 0, { width: 1200, height: 630 }, 50000);
   a.isDefault = true;
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('Provenance')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('Provenance'))).toBe(true);
 });
 
-Deno.test('publish gate accepts fully valid artifact', () => {
+it('publish gate accepts fully valid artifact', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 50000);
   a.isDefault = true;
   a.validation = { valid: true, issues: [], validatedAt: new Date().toISOString() };
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 50000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, true);
-  assertEquals(check.rejections.length, 0);
+  expect(check.publishable).toEqual(true);
+  expect(check.rejections.length).toEqual(0);
 });
 
 // ─── Publication gate: oversized ───
-Deno.test('publish gate rejects oversized artifact', () => {
+it('publish gate rejects oversized artifact', () => {
   const a = createArtifact('url', 'site', 'v', 'path', 'gemini-generateContent', 'gemini-3.1-flash-image', 'p', 'r', { title: 't', description: 'd', publishedDate: null, author: '' }, 1, false, 0.067, { width: 1200, height: 630 }, 500000);
   a.isDefault = true;
   const check = checkPublishable(a, { valid: true, dimensions: { width: 1200, height: 630 }, fileSize: 500000, format: 'image/png', isMock: false, issues: [] }, 1200, 630, 300);
-  assertEquals(check.publishable, false);
-  assert(check.rejections.some(r => r.includes('exceeds')));
+  expect(check.publishable).toEqual(false);
+  expect(check.rejections.some(r => r.includes('exceeds'))).toBe(true);
 });
 
 // ─── Gemini REST fixture test (item 5) ───
 // Mocks fetch with an official-shaped response and verifies parsing of inlineData/mimeType.
-Deno.test('GeminiGenerateContentTransport parses official inlineData/mimeType response', async () => {
+it('GeminiGenerateContentTransport parses official inlineData/mimeType response', async () => {
   const realFetch = globalThis.fetch;
   const mockImageBase64 = PNG_1x1;
   const officialResponse = {
@@ -323,24 +319,22 @@ Deno.test('GeminiGenerateContentTransport parses official inlineData/mimeType re
 
   try {
     // Force the transport to think it's configured
-    Deno.env.set('GEMINI_API_KEY', 'fake-key-for-test');
-    const transport = new GeminiGenerateContentTransport();
+    const transport = new GeminiGenerateContentTransport({ GEMINI_API_KEY: 'fake-key-for-test' });
     const result = await transport.generate({
       model: 'gemini-3.1-flash-image',
       prompt: 'test prompt',
     });
-    assertEquals(result.imageData, mockImageBase64, 'should extract image data from inlineData.data');
-    assertEquals(result.mimeType, 'image/png', 'should extract MIME from inlineData.mimeType');
-    assertEquals(result.interactionId, 'test-interaction-123', 'should extract interaction ID');
-    assertEquals(result.isMock, false, 'should not be mock');
-    assertEquals(result.provider, 'gemini-generateContent');
+    expect(result.imageData, 'should extract image data from inlineData.data').toEqual(mockImageBase64);
+    expect(result.mimeType, 'should extract MIME from inlineData.mimeType').toEqual('image/png');
+    expect(result.interactionId, 'should extract interaction ID').toEqual('test-interaction-123');
+    expect(result.isMock, 'should not be mock').toEqual(false);
+    expect(result.provider).toEqual('gemini-generateContent');
   } finally {
     globalThis.fetch = realFetch;
-    Deno.env.delete('GEMINI_API_KEY');
   }
 });
 
-Deno.test('GeminiGenerateContentTransport sends inlineData (camelCase) in request', async () => {
+it('GeminiGenerateContentTransport sends inlineData (camelCase) in request', async () => {
   const realFetch = globalThis.fetch;
   let capturedBody: string | null = null;
 
@@ -353,28 +347,26 @@ Deno.test('GeminiGenerateContentTransport sends inlineData (camelCase) in reques
   }) as typeof fetch;
 
   try {
-    Deno.env.set('GEMINI_API_KEY', 'fake-key');
-    const transport = new GeminiGenerateContentTransport();
+    const transport = new GeminiGenerateContentTransport({ GEMINI_API_KEY: 'fake-key' });
     await transport.generate({
       model: 'gemini-3.1-flash-image',
       prompt: 'test',
       referenceImages: [{ data: 'refbase64', mimeType: 'image/png', role: 'style' }],
     });
 
-    assert(capturedBody !== null, 'should have captured request body');
+    expect(capturedBody !== null, 'should have captured request body').toBe(true);
     const parsed = JSON.parse(capturedBody!);
     const parts = parsed.contents[0].parts;
-    assert(parts[1].inlineData !== undefined, 'request should use inlineData (camelCase)');
-    assert(parts[1].inline_data === undefined, 'request should NOT use inline_data (snake_case)');
-    assertEquals(parts[1].inlineData.mimeType, 'image/png', 'should use mimeType (camelCase)');
-    assert(parts[1].inlineData.mime_type === undefined, 'should NOT use mime_type (snake_case)');
+    expect(parts[1].inlineData !== undefined, 'request should use inlineData (camelCase)').toBe(true);
+    expect(parts[1].inline_data === undefined, 'request should NOT use inline_data (snake_case)').toBe(true);
+    expect(parts[1].inlineData.mimeType, 'should use mimeType (camelCase)').toEqual('image/png');
+    expect(parts[1].inlineData.mime_type === undefined, 'should NOT use mime_type (snake_case)').toBe(true);
   } finally {
     globalThis.fetch = realFetch;
-    Deno.env.delete('GEMINI_API_KEY');
   }
 });
 
-Deno.test('GeminiGenerateContentTransport uses x-goog-api-key header not URL param', async () => {
+it('GeminiGenerateContentTransport uses x-goog-api-key header not URL param', async () => {
   const realFetch = globalThis.fetch;
   let capturedUrl = '';
   let capturedHeaders: Record<string, string> = {};
@@ -389,15 +381,13 @@ Deno.test('GeminiGenerateContentTransport uses x-goog-api-key header not URL par
   }) as typeof fetch;
 
   try {
-    Deno.env.set('GEMINI_API_KEY', 'secret-test-key');
-    const transport = new GeminiGenerateContentTransport();
+    const transport = new GeminiGenerateContentTransport({ GEMINI_API_KEY: 'secret-test-key' });
     await transport.generate({ model: 'gemini-3.1-flash-image', prompt: 'test' });
 
-    assert(!capturedUrl.includes('key='), 'URL should NOT contain key parameter');
-    assert(!capturedUrl.includes('secret-test-key'), 'URL should NOT contain the API key');
-    assertEquals(capturedHeaders['x-goog-api-key'], 'secret-test-key', 'should use x-goog-api-key header');
+    expect(!capturedUrl.includes('key='), 'URL should NOT contain key parameter').toBe(true);
+    expect(!capturedUrl.includes('secret-test-key'), 'URL should NOT contain the API key').toBe(true);
+    expect(capturedHeaders['x-goog-api-key'], 'should use x-goog-api-key header').toEqual('secret-test-key');
   } finally {
     globalThis.fetch = realFetch;
-    Deno.env.delete('GEMINI_API_KEY');
   }
 });

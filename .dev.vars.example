@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local `wrangler dev` (never commit .dev.vars).
+ADMIN_TOKEN=change-me-local-admin-token
+GEMINI_API_KEY=
+# Use the mock transport locally so no paid Gemini calls are made.
+GEMINI_MOCK=true

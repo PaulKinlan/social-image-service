@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "social-image-service",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // Bundle the Inter font as raw bytes (ArrayBuffer). `.wasm` imports use the
+  // built-in CompiledWasm rule, so `@resvg/resvg-wasm/index_bg.wasm` needs no rule.
+  "rules": [
+    { "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true }
+  ],
+
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+
+  "vars": {
+    // Extra CORS origins (comma-separated). The Worker's own origin and
+    // http(s)://localhost:* are always allowed.
+    "ALLOWED_ORIGINS": "https://paul.kinlan.me,https://aifoc.us",
+    "GEMINI_MODEL": "gemini-3.1-flash-image",
+    "GEMINI_MOCK": "false",
+    // Only enable for local development; never in production.
+    "ALLOW_LOCALHOST_TARGETS": "false"
+  },
+
+  // Set with `npx wrangler secret put <NAME>`; locally via `.dev.vars`.
+  "secrets": {
+    "required": ["ADMIN_TOKEN", "GEMINI_API_KEY"]
+  },
+
+  // Optional persistent cache for rendered fallback OG PNGs (edge Cache API is
+  // always used). Create once: `npx wrangler r2 bucket create social-image-og-cache`.
+  // Remove this block to run with the Cache API only.
+  "r2_buckets": [
+    { "binding": "OG_CACHE", "bucket_name": "social-image-og-cache" }
+  ],
+
+  // Workers Rate Limiting binding: 30 requests / 60 s per client IP.
+  // The namespace_id is an arbitrary account-unique integer (no provisioning needed).
+  "ratelimits": [
+    { "name": "RATE_LIMITER", "namespace_id": "4201", "simple": { "limit": 30, "period": 60 } }
+  ]
+}

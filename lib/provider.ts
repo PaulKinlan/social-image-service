@@ -39,6 +39,33 @@ export interface ProviderTransport {
   edit(instruction: string, sourceImage: { data: string; mimeType: string }, previousInteractionId?: string | null): Promise<ImageGenerationResult>;
 }
 
+/**
+ * Provider configuration. On Workers this is a subset of the Worker `Env`
+ * (secrets + vars); it is passed explicitly rather than read from globals.
+ */
+export interface ProviderEnv {
+  GEMINI_API_KEY?: string;
+  GEMINI_API_BASE?: string;
+  GEMINI_MOCK?: string;
+  GEMINI_MODEL?: string;
+}
+
+export const DEFAULT_MODEL = 'gemini-3.1-flash-image';
+
+interface GeminiInlineData {
+  data?: string;
+  mimeType?: string;
+  mime_type?: string;
+}
+
+/** Subset of the generateContent REST response this transport reads. */
+interface GeminiGenerateContentResponse {
+  id?: string;
+  candidates?: {
+    content?: { parts?: { text?: string; inlineData?: GeminiInlineData; inline_data?: GeminiInlineData }[] };
+  }[];
+}
+
 // ─── Mock Transport ───
 
 const MOCK_WATERMARK = 'MOCK_PLACEHOLDER_NEVER_PUBLISH';
@@ -89,14 +116,18 @@ export class GeminiGenerateContentTransport implements ProviderTransport {
   name = 'gemini-generateContent';
   private apiKey: string | null;
   private baseUrl: string;
+  private mock: boolean;
+  private defaultModel: string;
 
-  constructor() {
-    this.apiKey = Deno.env.get('GEMINI_API_KEY') || null;
-    this.baseUrl = Deno.env.get('GEMINI_API_BASE') || 'https://generativelanguage.googleapis.com';
+  constructor(env: ProviderEnv = {}) {
+    this.apiKey = env.GEMINI_API_KEY || null;
+    this.baseUrl = env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com';
+    this.mock = env.GEMINI_MOCK === 'true';
+    this.defaultModel = env.GEMINI_MODEL || DEFAULT_MODEL;
   }
 
   isConfigured(): boolean {
-    if (Deno.env.get('GEMINI_MOCK') === 'true') return false;
+    if (this.mock) return false;
     return this.apiKey !== null;
   }
 
@@ -135,7 +166,7 @@ export class GeminiGenerateContentTransport implements ProviderTransport {
       throw new Error(`Gemini API ${resp.status}: ${err.slice(0, 300)}`);
     }
 
-    const data = await resp.json();
+    const data = await resp.json<GeminiGenerateContentResponse>();
     for (const candidate of data.candidates || []) {
       for (const part of candidate.content?.parts || []) {
         const inlineData = part.inlineData || part.inline_data; // accept both shapes
@@ -163,7 +194,7 @@ export class GeminiGenerateContentTransport implements ProviderTransport {
     // This uses image-as-reference approach: pass the source image as a reference
     // with the edit instruction as the prompt. This is single-turn, not multi-turn.
     return this.generate({
-      model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.1-flash-image',
+      model: this.defaultModel,
       prompt: instruction,
       referenceImages: [{ data: source.data, mimeType: source.mimeType, role: 'edit_source' }],
     });
@@ -172,15 +203,15 @@ export class GeminiGenerateContentTransport implements ProviderTransport {
 
 // ─── Transport Factory ───
 
-export function createTransport(): ProviderTransport {
-  const gemini = new GeminiGenerateContentTransport();
+export function createTransport(env: ProviderEnv = {}): ProviderTransport {
+  const gemini = new GeminiGenerateContentTransport(env);
   if (gemini.isConfigured()) return gemini;
   return new MockTransport();
 }
 
-export function getModelDefaults() {
+export function getModelDefaults(env: ProviderEnv = {}) {
   return {
-    model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.1-flash-image',
+    model: env.GEMINI_MODEL || DEFAULT_MODEL,
     aspectRatio: '16:9',
     imageSize: '1K',
     mimeType: 'image/png',

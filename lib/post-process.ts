@@ -1,5 +1,5 @@
 // Image Post-Processing: resize, crop, and format validation.
-// Uses Deno's built-in ImageMagick-free approach via canvas API where available,
+// ImageMagick-free: pure TypeScript byte-level processing,
 // or raw pixel manipulation for PNG (the format Gemini returns).
 
 export interface ProcessedImage {

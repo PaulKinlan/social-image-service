@@ -2,7 +2,7 @@
 // Combines the site brand profile with post-specific content analysis.
 
 import type { SiteBrandProfile } from './brand-profile.ts';
-import { crawl, type PageMetadata } from './crawl.ts';
+import { crawl, type CrawlOptions, type PageMetadata } from './crawl.ts';
 
 export interface PostCreativeBrief {
   postUrl: string;
@@ -19,8 +19,9 @@ export interface PostCreativeBrief {
 export async function generateCreativeBrief(
   postUrl: string,
   brand: SiteBrandProfile,
+  opts: CrawlOptions = {},
 ): Promise<PostCreativeBrief> {
-  const meta = await crawl(postUrl);
+  const meta = await crawl(postUrl, opts);
 
   const creativePrompt = buildCreativePrompt(meta, brand);
   const variants = generateVariants(meta, brand);
