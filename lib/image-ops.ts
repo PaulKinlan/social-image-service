@@ -1,4 +1,4 @@
-// Real pixel crop/resize/compression for Deno Deploy.
+// Real pixel crop/resize/compression (Web-standard APIs; runs on Cloudflare Workers).
 // Uses the `image` crate via WASM (image-rs-wasm) or falls back to raw PNG manipulation.
 // Target: exact 1200x630 output that passes the publication validator.
 
@@ -18,7 +18,7 @@ export interface ProcessedOutput {
  * Works with raw PNG bytes — no external image library needed.
  *
  * This implements a minimal PNG decoder/encoder for 8-bit RGB/RGBA.
- * For production use, consider @image-rs/wasm or sharp-wasm on Deno Deploy.
+ * For heavier production use, consider Cloudflare Images or a WASM image library.
  */
 export async function cropResizePng(
   sourceBytes: Uint8Array,
@@ -190,7 +190,7 @@ function resizeNearestNeighbor(
 // ─── Zlib helpers (using browser DecompressionStream/CompressionStream) ───
 
 function inflate(data: Uint8Array): Uint8Array {
-  // Use DecompressionStream (available in Deno)
+  // Use DecompressionStream (available in Workers)
   // Strip 2-byte zlib header
   const zlibData = data.subarray(2);
   throw new Error('inflate not implemented synchronously — use inflateAsync');

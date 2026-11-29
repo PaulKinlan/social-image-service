@@ -1,7 +1,7 @@
 // Site Brand Profile — derives a persistent per-site brand profile from actual site evidence.
 // Crawls the site, extracts visual identity, and generates a master style prompt for image generation.
 
-import { crawl } from './crawl.ts';
+import { crawl, type CrawlOptions } from './crawl.ts';
 
 export interface SiteBrandProfile {
   hostname: string;
@@ -38,8 +38,8 @@ const UNIVERSAL_PROHIBITIONS = [
   'Must be recognisably within the site\'s established visual theme',
 ];
 
-export async function deriveBrandProfile(url: string): Promise<SiteBrandProfile> {
-  const meta = await crawl(url);
+export async function deriveBrandProfile(url: string, opts: CrawlOptions = {}): Promise<SiteBrandProfile> {
+  const meta = await crawl(url, opts);
   const hostname = new URL(url).hostname.replace(/^www\./, '');
 
   // Derive palette from theme-color meta tag or known site profiles

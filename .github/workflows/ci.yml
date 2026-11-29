@@ -2,17 +2,26 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [master]
   pull_request:
-    branches: [main, master]
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   check-and-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-node@v4
         with:
-          deno-version: v2.x
-      - run: deno task check
-      - run: deno task test
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify generated Worker types are up to date
+        run: npx wrangler types --strict-vars=false --check
+      - run: npm run typecheck
+      - run: npm test
+      - name: Wrangler deploy dry-run (bundle + config validation, no upload)
+        run: npx wrangler deploy --dry-run --outdir dist

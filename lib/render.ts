@@ -1,19 +1,37 @@
 // FALLBACK IMAGE RENDERER — deterministic SVG generation + resvg (SVG→PNG)
 // This is NOT the primary image generation system. It is a fallback for when
 // Gemini/Nano Banana image generation fails, and for status/error cards.
-// The primary system uses Gemini image generation (lib/gemini.ts).
+// The primary system uses Gemini image generation (lib/provider.ts).
+// Runs on Cloudflare Workers via @resvg/resvg-wasm with the bundled Inter font.
 //
 // Generates branded social preview images (1200×630) as a safe fallback.
 
-// @ts-nocheck
-import { Resvg, initWasm } from 'npm:@resvg/resvg-wasm@2.6.2';
+import { Resvg, initWasm } from '@resvg/resvg-wasm';
+// Wrangler bundles `.wasm` imports as a compiled WebAssembly.Module (CompiledWasm rule).
+import resvgWasm from '@resvg/resvg-wasm/index_bg.wasm';
+// Bundled Inter font bytes (wrangler "Data" module rule → ArrayBuffer).
+import interFont from './inter.ttf';
 
-let wasmInitialized = false;
-async function ensureWasm() {
-  if (wasmInitialized) return;
-  const wasmBytes = Deno.readFileSync(new URL('./resvg.wasm', import.meta.url));
-  await initWasm(wasmBytes);
-  wasmInitialized = true;
+const FONT_FAMILY = 'Inter';
+let wasmReady: Promise<void> | null = null;
+
+/** Initialise resvg once per isolate; concurrent callers share the same promise. */
+function ensureWasm(): Promise<void> {
+  if (!wasmReady) {
+    wasmReady = initWasm(resvgWasm).catch((err: unknown) => {
+      // "Already initialized" is benign (e.g. hot reload); anything else must be retried.
+      if (err instanceof Error && /already/i.test(err.message)) return;
+      wasmReady = null;
+      throw err;
+    });
+  }
+  return wasmReady;
+}
+
+let fontBytes: Uint8Array | null = null;
+function getFontBytes(): Uint8Array {
+  fontBytes ??= new Uint8Array(interFont);
+  return fontBytes;
 }
 
 export interface BrandConfig {
@@ -137,12 +155,25 @@ export async function renderImage(
   svg += `\n</svg>`;
 
   // SVG → PNG
+  // No system fonts exist on Workers: every family resolves to the bundled Inter font.
   const resvg = new Resvg(svg, {
     fitTo: { mode: 'width', value: width },
     font: {
       loadSystemFonts: false,
+      fontBuffers: [getFontBytes()],
+      defaultFontFamily: FONT_FAMILY,
+      sansSerifFamily: FONT_FAMILY,
+      serifFamily: FONT_FAMILY,
     },
   });
-  const pngData = resvg.render();
-  return pngData.asPng();
+  try {
+    const rendered = resvg.render();
+    try {
+      return rendered.asPng();
+    } finally {
+      rendered.free();
+    }
+  } finally {
+    resvg.free();
+  }
 }
