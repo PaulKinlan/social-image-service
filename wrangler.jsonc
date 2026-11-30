@@ -30,8 +30,9 @@
   },
 
   // Set with `npx wrangler secret put <NAME>`; locally via `.dev.vars`.
+  // GEMINI_API_KEY is optional; without it, deterministic fallback/mock rendering works.
   "secrets": {
-    "required": ["ADMIN_TOKEN", "GEMINI_API_KEY"]
+    "required": ["ADMIN_TOKEN"]
   },
 
   // Optional persistent cache for rendered fallback OG PNGs (edge Cache API is
